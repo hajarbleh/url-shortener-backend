@@ -5,12 +5,20 @@ import (
 	"errors"
 	"time"
 
+	"github.com/john-peter/url-shortener-backend/internal/cache"
+	"github.com/john-peter/url-shortener-backend/internal/filter"
 	"github.com/john-peter/url-shortener-backend/internal/model"
 	"github.com/john-peter/url-shortener-backend/internal/repository"
 	"github.com/john-peter/url-shortener-backend/internal/shortcode"
 )
 
-var ErrShortCodeTaken = errors.New("short code is already taken")
+const defaultCacheTTL = 24 * time.Hour
+
+var (
+	ErrShortCodeTaken = errors.New("short code is already taken")
+	ErrURLNotFound    = errors.New("short code not found")
+	ErrURLExpired     = errors.New("short URL has expired")
+)
 
 type ShortenInput struct {
 	LongURL   string
@@ -28,14 +36,70 @@ type ShortenOutput struct {
 
 type URLService interface {
 	Shorten(ctx context.Context, input *ShortenInput) (*ShortenOutput, error)
+	Redirect(ctx context.Context, shortCode string) (longURL string, err error)
+	Delete(ctx context.Context, shortCode string) error
 }
 
 type urlService struct {
-	repo repository.URLRepository
+	repo   repository.URLRepository
+	cache  cache.URLCache
+	filter filter.URLFilter
 }
 
-func NewURLService(repo repository.URLRepository) URLService {
-	return &urlService{repo: repo}
+func NewURLService(repo repository.URLRepository, cache cache.URLCache, filter filter.URLFilter) URLService {
+	return &urlService{repo: repo, cache: cache, filter: filter}
+}
+
+func (s *urlService) Delete(ctx context.Context, shortCode string) error {
+	err := s.repo.DeleteByShortCode(ctx, shortCode)
+	if errors.Is(err, repository.ErrNotFound) {
+		return ErrURLNotFound
+	}
+	if err != nil {
+		return err
+	}
+	_ = s.cache.Delete(ctx, shortCode)
+	return nil
+}
+
+func (s *urlService) Redirect(ctx context.Context, shortCode string) (string, error) {
+	// Bloom filter — if the code is definitely not in the set, skip cache and DB
+	if !s.filter.MightExist(shortCode) {
+		return "", ErrURLNotFound
+	}
+
+	// Cache hit — skip DB entirely
+	if longURL, err := s.cache.Get(ctx, shortCode); err == nil {
+		return longURL, nil
+	}
+
+	// Cache miss — query DB
+	url, err := s.repo.FindByShortCode(ctx, shortCode)
+	if errors.Is(err, repository.ErrNotFound) {
+		return "", ErrURLNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	if url.IsExpired() {
+		return "", ErrURLExpired
+	}
+
+	// Populate cache — best-effort, a failure here doesn't affect the response
+	_ = s.cache.Set(ctx, shortCode, url.LongURL, cacheTTL(url))
+
+	return url.LongURL, nil
+}
+
+// cacheTTL returns the TTL for a cache entry.
+// For URLs with an expiry, it uses the remaining time so the cache entry
+// expires together with the URL. For permanent URLs, a fixed TTL is used
+// to prevent stale entries from living forever.
+func cacheTTL(url *model.URL) time.Duration {
+	if url.ExpiresAt != nil {
+		return time.Until(*url.ExpiresAt)
+	}
+	return defaultCacheTTL
 }
 
 func (s *urlService) Shorten(ctx context.Context, input *ShortenInput) (*ShortenOutput, error) {
@@ -65,6 +129,7 @@ func (s *urlService) shortenWithCustomCode(ctx context.Context, url *model.URL, 
 		return nil, err
 	}
 
+	s.filter.Add(code)
 	return toOutput(url), nil
 }
 
@@ -83,6 +148,7 @@ func (s *urlService) shortenWithGeneratedCode(ctx context.Context, url *model.UR
 	if err != nil {
 		return nil, err
 	}
+	s.filter.Add(*url.ShortCode)
 	return toOutput(url), nil
 }
 

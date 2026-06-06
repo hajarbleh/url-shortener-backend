@@ -17,6 +17,8 @@ type URL struct {
 	CreatedAt time.Time  `gorm:"not null;autoCreateTime"`
 }
 
+func (URL) TableName() string { return "url_tab" }
+
 func (u *URL) IsExpired() bool {
 	return u.ExpiresAt != nil && time.Now().After(*u.ExpiresAt)
 }

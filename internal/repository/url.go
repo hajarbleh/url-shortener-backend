@@ -9,12 +9,18 @@ import (
 	"gorm.io/gorm"
 )
 
-var ErrDuplicateShortCode = errors.New("short code already exists")
+var (
+	ErrDuplicateShortCode = errors.New("short code already exists")
+	ErrNotFound           = errors.New("short code not found")
+)
 
 type URLRepository interface {
 	Create(ctx context.Context, url *model.URL) error
 	UpdateShortCode(ctx context.Context, id uint, shortCode string) error
 	ExistsByShortCode(ctx context.Context, shortCode string) (bool, error)
+	FindByShortCode(ctx context.Context, shortCode string) (*model.URL, error)
+	DeleteByShortCode(ctx context.Context, shortCode string) error
+	FindAllShortCodes(ctx context.Context) ([]string, error)
 	Transact(ctx context.Context, fn func(tx URLRepository) error) error
 }
 
@@ -51,6 +57,39 @@ func (r *urlRepository) ExistsByShortCode(ctx context.Context, shortCode string)
 		Where("short_code = ?", shortCode).
 		Count(&count).Error
 	return count > 0, err
+}
+
+func (r *urlRepository) FindByShortCode(ctx context.Context, shortCode string) (*model.URL, error) {
+	var url model.URL
+	err := r.db.WithContext(ctx).
+		Where("short_code = ?", shortCode).
+		First(&url).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrNotFound
+	}
+	return &url, err
+}
+
+func (r *urlRepository) DeleteByShortCode(ctx context.Context, shortCode string) error {
+	result := r.db.WithContext(ctx).
+		Where("short_code = ?", shortCode).
+		Delete(&model.URL{})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (r *urlRepository) FindAllShortCodes(ctx context.Context) ([]string, error) {
+	var codes []string
+	err := r.db.WithContext(ctx).
+		Model(&model.URL{}).
+		Where("short_code IS NOT NULL").
+		Pluck("short_code", &codes).Error
+	return codes, err
 }
 
 func (r *urlRepository) Transact(ctx context.Context, fn func(tx URLRepository) error) error {

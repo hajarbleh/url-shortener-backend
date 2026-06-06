@@ -1,0 +1,136 @@
+basePath: /
+definitions:
+  handler.ErrorResponse:
+    properties:
+      error:
+        example: short code not found
+        type: string
+    type: object
+  handler.ShortenRequest:
+    properties:
+      expires_at:
+        example: "2026-12-31T23:59:59Z"
+        type: string
+      long_url:
+        example: https://example.com/very/long/path
+        type: string
+      short_code:
+        example: myalias
+        maxLength: 20
+        minLength: 1
+        type: string
+    required:
+    - long_url
+    type: object
+  handler.ShortenResponse:
+    properties:
+      created_at:
+        example: "2026-01-01T00:00:00Z"
+        type: string
+      expires_at:
+        example: "2026-12-31T23:59:59Z"
+        type: string
+      id:
+        example: 1
+        type: integer
+      long_url:
+        example: https://example.com/very/long/path
+        type: string
+      short_code:
+        example: abc123
+        type: string
+    type: object
+host: localhost:8080
+info:
+  contact: {}
+  description: A simple URL shortener service.
+  title: URL Shortener API
+  version: "1.0"
+paths:
+  /{code}:
+    delete:
+      description: Deletes the short URL associated with the given short code.
+      parameters:
+      - description: Short code
+        example: abc123
+        in: path
+        name: code
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "404":
+          description: Short code not found
+          schema:
+            $ref: '#/definitions/handler.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/handler.ErrorResponse'
+      summary: Delete a short URL
+      tags:
+      - urls
+    get:
+      description: Looks up the short code and redirects to the original long URL.
+      parameters:
+      - description: Short code
+        example: abc123
+        in: path
+        name: code
+        required: true
+        type: string
+      responses:
+        "301":
+          description: Moved Permanently
+        "404":
+          description: Short code not found
+          schema:
+            $ref: '#/definitions/handler.ErrorResponse'
+        "410":
+          description: Short URL has expired
+          schema:
+            $ref: '#/definitions/handler.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/handler.ErrorResponse'
+      summary: Redirect to long URL
+      tags:
+      - urls
+  /shorten:
+    post:
+      consumes:
+      - application/json
+      description: Creates a new short URL for the given long URL. Optionally accepts
+        a custom short code and expiry time.
+      parameters:
+      - description: Shorten request
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/handler.ShortenRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/handler.ShortenResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/handler.ErrorResponse'
+        "409":
+          description: Short code already taken
+          schema:
+            $ref: '#/definitions/handler.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/handler.ErrorResponse'
+      summary: Create a short URL
+      tags:
+      - urls
+swagger: "2.0"
