@@ -1,0 +1,6 @@
+.git
+.gitignore
+.idea
+.claude
+*.md
+docker-compose.yml

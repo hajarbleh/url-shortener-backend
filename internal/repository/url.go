@@ -83,6 +83,7 @@ func (r *urlRepository) DeleteByShortCode(ctx context.Context, shortCode string)
 	return nil
 }
 
+// TODO: add pagination
 func (r *urlRepository) FindAllShortCodes(ctx context.Context) ([]string, error) {
 	var codes []string
 	err := r.db.WithContext(ctx).

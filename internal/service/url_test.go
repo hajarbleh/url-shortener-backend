@@ -334,3 +334,183 @@ func TestDelete_CacheEvictionFails_StillReturnsSuccess(t *testing.T) {
 	repo.AssertExpectations(t)
 	urlCache.AssertExpectations(t)
 }
+
+func TestDelete_DBError(t *testing.T) {
+	repo := &mocks.MockURLRepository{}
+	urlCache := &mocks.MockURLCache{}
+	urlFilter := &mocks.MockURLFilter{}
+	svc := newService(repo, urlCache, urlFilter)
+
+	code := "abc"
+	dbErr := errors.New("connection failed")
+	repo.On("DeleteByShortCode", mock.Anything, code).Return(dbErr)
+
+	err := svc.Delete(context.Background(), code)
+
+	assert.ErrorIs(t, err, dbErr)
+	urlCache.AssertNotCalled(t, "Delete")
+	repo.AssertExpectations(t)
+}
+
+// ── Shorten — error paths ─────────────────────────────────────────────────────
+
+func TestShorten_CustomCode_ExistsByShortCode_Error(t *testing.T) {
+	repo := &mocks.MockURLRepository{}
+	urlCache := &mocks.MockURLCache{}
+	urlFilter := &mocks.MockURLFilter{}
+	svc := newService(repo, urlCache, urlFilter)
+
+	code := "mycode"
+	dbErr := errors.New("connection failed")
+	repo.On("ExistsByShortCode", mock.Anything, code).Return(false, dbErr)
+
+	_, err := svc.Shorten(context.Background(), &ShortenInput{
+		LongURL:   "https://example.com",
+		ShortCode: &code,
+	})
+
+	assert.ErrorIs(t, err, dbErr)
+	repo.AssertNotCalled(t, "Create")
+	urlFilter.AssertNotCalled(t, "Add")
+	repo.AssertExpectations(t)
+}
+
+func TestShorten_CustomCode_Create_Error(t *testing.T) {
+	repo := &mocks.MockURLRepository{}
+	urlCache := &mocks.MockURLCache{}
+	urlFilter := &mocks.MockURLFilter{}
+	svc := newService(repo, urlCache, urlFilter)
+
+	code := "mycode"
+	dbErr := errors.New("connection failed")
+	repo.On("ExistsByShortCode", mock.Anything, code).Return(false, nil)
+	repo.On("Create", mock.Anything, mock.AnythingOfType("*model.URL")).Return(dbErr)
+
+	_, err := svc.Shorten(context.Background(), &ShortenInput{
+		LongURL:   "https://example.com",
+		ShortCode: &code,
+	})
+
+	assert.ErrorIs(t, err, dbErr)
+	urlFilter.AssertNotCalled(t, "Add")
+	repo.AssertExpectations(t)
+}
+
+func TestShorten_CustomCode_WithExpiry(t *testing.T) {
+	repo := &mocks.MockURLRepository{}
+	urlCache := &mocks.MockURLCache{}
+	urlFilter := &mocks.MockURLFilter{}
+	svc := newService(repo, urlCache, urlFilter)
+
+	code := "mylink"
+	future := time.Now().Add(24 * time.Hour)
+	repo.On("ExistsByShortCode", mock.Anything, code).Return(false, nil)
+	repo.On("Create", mock.Anything, mock.AnythingOfType("*model.URL")).
+		Run(func(args mock.Arguments) {
+			args.Get(1).(*model.URL).ID = 1
+		}).
+		Return(nil)
+	urlFilter.On("Add", code).Return()
+
+	out, err := svc.Shorten(context.Background(), &ShortenInput{
+		LongURL:   "https://example.com",
+		ShortCode: &code,
+		ExpiresAt: &future,
+	})
+
+	assert.NoError(t, err)
+	assert.NotNil(t, out.ExpiresAt)
+	assert.WithinDuration(t, future, *out.ExpiresAt, time.Second)
+	repo.AssertExpectations(t)
+}
+
+func TestShorten_GeneratedCode_Create_Error(t *testing.T) {
+	repo := &mocks.MockURLRepository{}
+	urlCache := &mocks.MockURLCache{}
+	urlFilter := &mocks.MockURLFilter{}
+	svc := newService(repo, urlCache, urlFilter)
+
+	dbErr := errors.New("connection failed")
+	repo.On("Transact", mock.Anything, mock.Anything).Return(nil)
+	repo.On("Create", mock.Anything, mock.AnythingOfType("*model.URL")).Return(dbErr)
+
+	_, err := svc.Shorten(context.Background(), &ShortenInput{
+		LongURL: "https://example.com",
+	})
+
+	assert.ErrorIs(t, err, dbErr)
+	urlFilter.AssertNotCalled(t, "Add")
+	repo.AssertExpectations(t)
+}
+
+func TestShorten_GeneratedCode_AllRetriesExhausted_ReturnsError(t *testing.T) {
+	repo := &mocks.MockURLRepository{}
+	urlCache := &mocks.MockURLCache{}
+	urlFilter := &mocks.MockURLFilter{}
+	svc := newService(repo, urlCache, urlFilter)
+
+	repo.On("Transact", mock.Anything, mock.Anything).Return(nil)
+	repo.On("Create", mock.Anything, mock.AnythingOfType("*model.URL")).
+		Run(func(args mock.Arguments) {
+			args.Get(1).(*model.URL).ID = 1
+		}).
+		Return(nil)
+	// Every UpdateShortCode call (ID-based and random) returns ErrDuplicateShortCode.
+	repo.On("UpdateShortCode", mock.Anything, uint(1), mock.AnythingOfType("string")).
+		Return(repository.ErrDuplicateShortCode)
+
+	_, err := svc.Shorten(context.Background(), &ShortenInput{
+		LongURL: "https://example.com",
+	})
+
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to assign a unique short code")
+	urlFilter.AssertNotCalled(t, "Add")
+	repo.AssertExpectations(t)
+}
+
+// ── Redirect — error paths ────────────────────────────────────────────────────
+
+func TestRedirect_DBError(t *testing.T) {
+	repo := &mocks.MockURLRepository{}
+	urlCache := &mocks.MockURLCache{}
+	urlFilter := &mocks.MockURLFilter{}
+	svc := newService(repo, urlCache, urlFilter)
+
+	code := "abc"
+	dbErr := errors.New("connection failed")
+	urlFilter.On("MightExist", code).Return(true)
+	urlCache.On("Get", mock.Anything, code).Return("", cache.ErrCacheMiss)
+	repo.On("FindByShortCode", mock.Anything, code).Return(nil, dbErr)
+
+	_, err := svc.Redirect(context.Background(), code)
+
+	assert.ErrorIs(t, err, dbErr)
+	urlCache.AssertNotCalled(t, "Set")
+	repo.AssertExpectations(t)
+}
+
+func TestRedirect_CacheMiss_CacheSetFails_StillReturnsURL(t *testing.T) {
+	repo := &mocks.MockURLRepository{}
+	urlCache := &mocks.MockURLCache{}
+	urlFilter := &mocks.MockURLFilter{}
+	svc := newService(repo, urlCache, urlFilter)
+
+	code := "abc"
+	longURL := "https://example.com"
+	urlFilter.On("MightExist", code).Return(true)
+	urlCache.On("Get", mock.Anything, code).Return("", cache.ErrCacheMiss)
+	repo.On("FindByShortCode", mock.Anything, code).Return(&model.URL{
+		ShortCode: &code,
+		LongURL:   longURL,
+	}, nil)
+	urlCache.On("Set", mock.Anything, code, longURL, mock.AnythingOfType("time.Duration")).
+		Return(errors.New("cache failure"))
+
+	result, err := svc.Redirect(context.Background(), code)
+
+	assert.NoError(t, err)
+	assert.Equal(t, longURL, result)
+	repo.AssertExpectations(t)
+	urlCache.AssertExpectations(t)
+}
