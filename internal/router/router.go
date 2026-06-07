@@ -22,5 +22,11 @@ func New(urlService service.URLService) *gin.Engine {
 	r.GET("/:code", urlHandler.Redirect)
 	r.DELETE("/:code", urlHandler.Delete)
 
+	r.GET("/health_check", healthCheck)
+
 	return r
+}
+
+func healthCheck(c *gin.Context) {
+	c.JSON(200, gin.H{})
 }
